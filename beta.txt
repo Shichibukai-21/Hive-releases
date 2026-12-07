@@ -1,1 +1,1 @@
-beta 4.3.0.4 68d7737234c09023bc06e47dcb316f14adc63f8d
+beta 4.3.0.5 4bdd7fc5ecb8602bb0c667e0ddff2abd70fa909f
