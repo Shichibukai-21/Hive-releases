@@ -1,0 +1,144 @@
+name: Hive Beta
+
+# The 4.2 release gate, run from this public repo so GitHub's minutes are free (moved here 2026-12-19).
+# Work still reaches phones only by pushing to the `beta` branch of the private Shichibukai-21/Hive repo:
+# watch.yml looks at Hive's beta every 15 minutes and starts this when it moved → unit + smoke tests → both apps built from that one commit → Hive Beta published as pre-release beta-vX.Y.Z.N,
+# Hive's APK kept as draft vX.Y.Z (marker `<!-- hive: beta=N commit=SHA code=C -->`, SHA = Hive's commit).
+# Omar's "Release this beta to main" (Worker /dev/action release) publishes that draft unchanged and moves Hive's main.
+# Also: changing requests/beta (first line: Hive branch or commit, add "dry" to build and sign without publishing),
+# or by hand from the Actions tab.
+# Secrets: HIVE_TOKEN (reads Hive), RELEASES_TOKEN, HIVE_KEYSTORE_B64, HIVE_STORE_PASSWORD, HIVE_GOOGLE_SERVICES.
+# Logs here are public: never print source or secrets.
+on:
+  push:
+    paths: ['requests/beta']
+  workflow_dispatch:
+    inputs:
+      ref: { description: Hive branch or commit, default: beta }
+      dry: { description: Build and sign only, type: boolean, default: false }
+
+permissions:
+  contents: read
+
+concurrency: { group: beta, cancel-in-progress: false }
+
+env:
+  HIVE: Shichibukai-21/Hive
+  REL: Shichibukai-21/Hive-releases
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.pick.outputs.sha }}
+      go: ${{ steps.pick.outputs.go }}
+      dry: ${{ steps.pick.outputs.dry }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ secrets.HIVE_TOKEN }}
+          RT: ${{ github.token }}
+          IN_REF: ${{ inputs.ref }}
+          IN_DRY: ${{ inputs.dry }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::HIVE_TOKEN secret is missing"; exit 1; }
+          REF=beta; DRY=false
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch) REF="${IN_REF:-beta}"; DRY="${IN_DRY:-false}" ;;
+            push)
+              REQ=$(GH_TOKEN=$RT gh api "repos/$GITHUB_REPOSITORY/contents/requests/beta?ref=$GITHUB_SHA" --jq .content | base64 -d)
+              REF=$(printf '%s\n' "$REQ" | head -1 | awk '{print $1}'); REF=${REF:-beta}
+              printf '%s' "$REQ" | grep -qw dry && DRY=true ;;
+          esac
+          SHA=$(gh api "repos/$HIVE/commits/$REF" --jq .sha)
+          GO=true
+          echo "Hive $REF = ${SHA:0:7}; build: $GO; dry: $DRY"
+          { echo "sha=$SHA"; echo "go=$GO"; echo "dry=$DRY"; } >> "$GITHUB_OUTPUT"
+
+  tests:
+    needs: look
+    if: needs.look.outputs.go == 'true'
+    uses: ./.github/workflows/tests.yml
+    with:
+      sha: ${{ needs.look.outputs.sha }}
+    secrets: inherit
+
+  beta:
+    needs: [look, tests]
+    if: needs.look.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+      SHA: ${{ needs.look.outputs.sha }}
+      DRY: ${{ needs.look.outputs.dry }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: Shichibukai-21/Hive, ref: '${{ needs.look.outputs.sha }}', token: '${{ secrets.HIVE_TOKEN }}' }
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+
+      - name: Read the version and pick the beta number
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::RELEASES_TOKEN secret is missing"; exit 1; }
+          V=$(grep -oP 'versionName = "\K[0-9.]+' app/build.gradle.kts)
+          # The next beta of this version: one more than the highest beta-vV.N already out.
+          N=$(gh api "repos/$REL/releases?per_page=100" --jq "[.[].tag_name | select(startswith(\"beta-v$V.\")) | ltrimstr(\"beta-v$V.\") | tonumber] | max // 0")
+          N=$((N + 1))
+          T=$(head -1 whatsnew.md | sed -n 's/^# //p')
+          echo "APPVER=$V" >> $GITHUB_ENV; echo "BETA=$N" >> $GITHUB_ENV
+          echo "APPTITLE=$([ -n "$T" ] && echo " · $T")" >> $GITHUB_ENV
+          echo "Hive $V, beta $N"
+
+      - name: Restore secret files
+        env:
+          KP: ${{ secrets.HIVE_STORE_PASSWORD }}
+          KS: ${{ secrets.HIVE_KEYSTORE_B64 }}
+          GS: ${{ secrets.HIVE_GOOGLE_SERVICES }}
+        run: |
+          [ -n "$KP" ] || { echo "::error::HIVE_STORE_PASSWORD secret is missing"; exit 1; }
+          printf '%s' "$KS" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/hive-release.jks"
+          printf '%s' "$GS" | tr -d ' \r\n' | base64 -d > app/google-services.json
+          grep -q '"app.hive.chat.beta"' app/google-services.json || { echo "::error::HIVE_GOOGLE_SERVICES has no Hive Beta app"; exit 1; }
+          keytool -list -keystore "$RUNNER_TEMP/hive-release.jks" -storepass "$KP" -alias hive >/dev/null 2>&1 && echo "key + password OK" || { echo "::error::Key check failed"; exit 1; }
+          mkdir -p ~/.gradle
+          printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=%s\n' "$RUNNER_TEMP/hive-release.jks" "$KP" >> ~/.gradle/gradle.properties
+
+      - name: Build both apps (minified, signed)
+        run: |
+          chmod +x gradlew
+          ./gradlew -q assembleStableRelease assembleBetaRelease -PbetaNumber=$BETA --no-daemon
+          cp app/build/outputs/apk/stable/release/app-stable-release.apk Hive-$APPVER.apk
+          cp app/build/outputs/apk/beta/release/app-beta-release.apk Hive-Beta-$APPVER-beta$BETA.apk
+          # Same key as every earlier release, or phones refuse the update.
+          for a in Hive-*.apk; do keytool -printcert -jarfile "$a" | grep -m1 'SHA256:' | sed "s|^|$a |"; done
+          rm -f "$RUNNER_TEMP/hive-release.jks"
+
+      - name: Stamp the releases repo
+        if: env.DRY != 'true'
+        run: |
+          # GitHub dates a release by its target commit and lists releases by that date. A fresh commit here dates
+          # each release today, so the beta app's update check (newest 30) sees it. beta.txt also tells the
+          # 15-minute look which Hive commit was built last.
+          OLD=$(gh api "repos/$REL/contents/beta.txt" --jq .sha 2>/dev/null || true)
+          printf 'beta %s.%s %s\n' "$APPVER" "$BETA" "$SHA" | base64 -w0 > stamp.b64
+          gh api -X PUT "repos/$REL/contents/beta.txt" -f message="Hive Beta $APPVER.$BETA" \
+            -f content="$(cat stamp.b64)" ${OLD:+-f sha="$OLD"} >/dev/null
+
+      - name: Publish Hive Beta
+        if: env.DRY != 'true'
+        run: |
+          gh release create "beta-v$APPVER.$BETA" "Hive-Beta-$APPVER-beta$BETA.apk" -R "$REL" \
+            --target main --prerelease --latest=false \
+            --title "Hive Beta $APPVER beta $BETA$APPTITLE" --notes-file whatsnew.md
+
+      - name: Keep Hive's APK waiting for Omar's release
+        if: env.DRY != 'true'
+        run: |
+          # One waiting draft per version: the newest beta's twin replaces the last one.
+          for id in $(gh api "repos/$REL/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"v$APPVER\") | .id"); do
+            gh api -X DELETE "repos/$REL/releases/$id"
+          done
+          { cat whatsnew.md; echo; echo "<!-- hive: beta=$BETA commit=$SHA code=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts) -->"; } > notes.md
+          gh release create "v$APPVER" "Hive-$APPVER.apk" -R "$REL" --draft --target main \
+            --title "Hive $APPVER$APPTITLE" --notes-file notes.md

@@ -1,0 +1,63 @@
+name: Deploy server
+
+# Deploys the Worker (and, if asked, the Firestore rules) of the private Hive repo, so no PC is needed.
+# Runs when requests/deploy changes (first line: the Hive branch or commit; the word "rules" anywhere in the
+# file deploys the rules too), or by hand from the Actions tab.
+# Secrets: HIVE_TOKEN, CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, FIREBASE_ADMIN (service account JSON).
+on:
+  push:
+    paths: ['requests/deploy']
+  workflow_dispatch:
+    inputs:
+      ref: { description: Hive branch or commit, required: true }
+      rules: { description: Also deploy firestore.rules, type: boolean, default: false }
+
+permissions:
+  contents: read
+
+concurrency: deploy-server
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Which Hive commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_REF: ${{ inputs.ref }}
+          IN_RULES: ${{ inputs.rules }}
+        run: |
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || { echo "::error::CLOUDFLARE_API_TOKEN secret is missing"; exit 1; }
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::CLOUDFLARE_ACCOUNT_ID secret is missing"; exit 1; }
+          REF="$IN_REF"; RULES="${IN_RULES:-false}"
+          if [ -z "$REF" ]; then
+            REQ=$(gh api "repos/$GITHUB_REPOSITORY/contents/requests/deploy?ref=$GITHUB_SHA" --jq .content | base64 -d)
+            REF=$(printf '%s\n' "$REQ" | head -1 | awk '{print $1}')
+            printf '%s' "$REQ" | grep -qw rules && RULES=true
+          fi
+          { echo "REF=$REF"; echo "RULES=$RULES"; } >> "$GITHUB_ENV"; echo "Hive $REF, rules: $RULES"
+      - uses: actions/checkout@v4
+        with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}' }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Worker tests
+        run: node --test worker/test/*.test.mjs
+      - name: Bind the numbers database and media bucket
+        run: |
+          node tools/d1-stats.mjs
+          node tools/r2-media.mjs
+      - name: Deploy the Worker
+        working-directory: worker
+        run: npx --yes wrangler@3.99.0 deploy
+      - name: Deploy the Firestore rules
+        if: env.RULES == 'true'
+        env:
+          FIREBASE_ADMIN: ${{ secrets.FIREBASE_ADMIN }}
+        run: |
+          [ -n "$FIREBASE_ADMIN" ] || { echo "::error::FIREBASE_ADMIN secret is missing"; exit 1; }
+          printf '%s' "$FIREBASE_ADMIN" > firebase-admin.json
+          node tools/deploy-rules.mjs
+          rm -f firebase-admin.json

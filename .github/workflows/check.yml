@@ -1,0 +1,41 @@
+name: Check Hive compiles
+
+# Work branches of the private Hive repo: compiles and runs the unit tests, publishes nothing.
+# Runs when requests/check changes (first line: the Hive branch or commit), or by hand from the Actions tab.
+# Logs here are public: keep Gradle quiet and never print source or secrets.
+on:
+  push:
+    paths: ['requests/check']
+  workflow_dispatch:
+    inputs:
+      ref: { description: Hive branch or commit, required: true }
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Which Hive commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_REF: ${{ inputs.ref }}
+        run: |
+          REF="$IN_REF"
+          [ -n "$REF" ] || REF=$(gh api "repos/$GITHUB_REPOSITORY/contents/requests/check?ref=$GITHUB_SHA" --jq .content | base64 -d | head -1 | awk '{print $1}')
+          echo "REF=$REF" >> "$GITHUB_ENV"; echo "Hive $REF"
+      - uses: actions/checkout@v4
+        with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}' }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - name: Compile and test
+        env:
+          PLACEHOLDER_GS: '{"project_info":{"project_number":"1","project_id":"hive-check","storage_bucket":"hive-check.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:1:android:1","android_client_info":{"package_name":"app.hive.chat"}},"oauth_client":[{"client_id":"placeholder.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"placeholder"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}},{"client_info":{"mobilesdk_app_id":"1:1:android:2","android_client_info":{"package_name":"app.hive.chat.beta"}},"oauth_client":[{"client_id":"placeholder.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"placeholder"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}'
+        run: |
+          git log -1 --format='Hive %h' 
+          printf '%s' "$PLACEHOLDER_GS" > app/google-services.json
+          # The build reads the signing settings even for a debug compile; nothing is signed here.
+          mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
+          chmod +x gradlew
+          ./gradlew -q compileStableDebugKotlin compileBetaDebugKotlin testStableDebugUnitTest --no-daemon

@@ -1,0 +1,41 @@
+name: Hive Beta watch
+
+# Every 15 minutes: has the private Hive repo's `beta` branch moved since the last beta was built (beta.txt on
+# this repo's main: "beta V.N SHA")? If so, and not only docs/Worker/tools/rules/PC files changed, it starts
+# beta.yml for that commit. Kept apart so the Developer page's "Last tests" only sees real builds.
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency: { group: watch, cancel-in-progress: false }
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    env:
+      HIVE: Shichibukai-21/Hive
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.HIVE_TOKEN }}
+          RT: ${{ github.token }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::HIVE_TOKEN secret is missing"; exit 1; }
+          SHA=$(gh api "repos/$HIVE/commits/beta" --jq .sha)
+          LAST=$(GH_TOKEN=$RT gh api "repos/$GITHUB_REPOSITORY/contents/beta.txt?ref=main" --jq .content | base64 -d | awk '{print $3}')
+          [ "$SHA" != "$LAST" ] || { echo "Hive beta ${SHA:0:7} is already built"; exit 0; }
+          # A beta build already running or waiting will stamp beta.txt when done; don't start a second.
+          BUSY=$(GH_TOKEN=$RT gh api "repos/$GITHUB_REPOSITORY/actions/workflows/beta.yml/runs?per_page=5" --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          [ "$BUSY" = 0 ] || { echo "A beta build is already running"; exit 0; }
+          if [ -n "$LAST" ]; then
+            # Same paths Hive's own beta.yml ignored: docs, Worker, tools, rules, the PC app.
+            FILES=$(gh api "repos/$HIVE/compare/$LAST...$SHA" --jq '.files[].filename' || echo '?')
+            LEFT=$(printf '%s\n' "$FILES" | grep -vcE '(\.md$|^worker/|^tools/|^firestore\.rules$|^hive-preview\.html$|^desktop/|^docs/)' || true)
+            [ "$LEFT" -gt 0 ] || { echo "Hive beta ${SHA:0:7}: nothing for the phone changed"; exit 0; }
+          fi
+          echo "Hive beta moved to ${SHA:0:7}: starting the beta build"
+          GH_TOKEN=$RT gh workflow run beta.yml -R "$GITHUB_REPOSITORY" --ref main -f ref="$SHA"

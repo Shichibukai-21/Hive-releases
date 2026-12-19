@@ -1,0 +1,104 @@
+# Builds Hive for PC from the private Hive repo on GitHub's Windows machines (free here: this repo is public) and
+# puts it on Hive-desktop-releases as a DRAFT release, so no PC is needed. Publishing the draft (what PCs update to)
+# is a separate step after Omar tries it.
+# Runs when requests/pc changes (first line: the Hive branch or commit), or by hand from the Actions tab.
+# Secrets: HIVE_TOKEN, TAURI_SIGNING_PRIVATE_KEY (the 2026-12-12 key), PC_DRIVE_CLIENT_ID + PC_DRIVE_CLIENT_SECRET,
+# HIVE_GOOGLE_SERVICES, RELEASES_TOKEN (write access to Hive-desktop-releases). Logs here are public.
+name: PC release
+
+on:
+  push:
+    paths: ['requests/pc']
+  workflow_dispatch:
+    inputs:
+      ref: { description: Hive branch or commit, required: true }
+
+permissions:
+  contents: read
+
+concurrency: pc-release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      REL: Shichibukai-21/Hive-desktop-releases
+    steps:
+      - name: Which Hive commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_REF: ${{ inputs.ref }}
+        run: |
+          REF="$IN_REF"
+          [ -n "$REF" ] || REF=$(gh api "repos/$GITHUB_REPOSITORY/contents/requests/pc?ref=$GITHUB_SHA" --jq .content | base64 -d | head -1 | awk '{print $1}')
+          echo "REF=$REF" >> "$GITHUB_ENV"; echo "Hive $REF"
+      - uses: actions/checkout@v4
+        with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Secret files
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ID: ${{ secrets.PC_DRIVE_CLIENT_ID }}
+          SECRET: ${{ secrets.PC_DRIVE_CLIENT_SECRET }}
+          GS: ${{ secrets.HIVE_GOOGLE_SERVICES }}
+        run: |
+          for v in TAURI_SIGNING_PRIVATE_KEY ID SECRET GS; do [ -n "${!v}" ] || { echo "::error::secret for $v is missing"; exit 1; }; done
+          node -e 'require("fs").writeFileSync("drive-client.json", JSON.stringify({installed: {client_id: process.env.ID.trim(), client_secret: process.env.SECRET.trim()}}))'
+          printf '%s' "$GS" | tr -d ' \r\n' | base64 -d > app/google-services.json
+
+      - name: Tests
+        working-directory: desktop
+        run: |
+          npm ci
+          npx tsc --noEmit -p .
+          npx vitest run
+
+      - name: Build
+        working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: npx tauri build
+
+      - name: Setup and latest.json
+        run: |
+          V=$(node -p 'require("./desktop/src-tauri/tauri.conf.json").version')
+          echo "V=$V" >> "$GITHUB_ENV"
+          S=$(ls desktop/src-tauri/target/release/bundle/nsis/*_"$V"*-setup.exe | head -1)
+          [ -f "$S" ] && [ -f "$S.sig" ] || { echo "::error::no signed setup for $V"; exit 1; }
+          mkdir out && cp "$S" out/Hive-Setup.exe
+          # Without a byte-order mark and with plain strings: the updater can't read anything else (see PC 2.0.2).
+          SIG="$S.sig" node -e '
+            const fs = require("fs"), v = process.argv[1];
+            fs.writeFileSync("out/latest.json", JSON.stringify({ version: v, notes: fs.readFileSync("desktop/whatsnew.md", "utf8"),
+              pub_date: new Date().toISOString(), platforms: { "windows-x86_64": { signature: fs.readFileSync(process.env.SIG, "utf8").trim(),
+              url: `https://github.com/Shichibukai-21/Hive-desktop-releases/releases/download/v${v}/Hive-Setup.exe` } } }, null, 2));' "$V"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hive-Setup-${{ env.V }}
+          path: out/
+
+      - name: Draft release on Hive-desktop-releases
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::RELEASES_TOKEN secret is missing"; exit 1; }
+          # A draft from an earlier try of the same version is replaced; a published one is never touched.
+          old=$(gh api "repos/$REL/releases?per_page=30" --jq ".[] | select(.tag_name == \"v$V\") | \"\(.id) \(.draft)\"" | head -1)
+          if [ -n "$old" ]; then
+            [ "${old#* }" = true ] || { echo "::error::v$V is already published; bump the version"; exit 1; }
+            gh api -X DELETE "repos/$REL/releases/${old% *}"
+          fi
+          gh release create "v$V" out/Hive-Setup.exe out/latest.json -R "$REL" --draft \
+            --title "Hive for Windows $V" --notes-file desktop/whatsnew.md --target main
