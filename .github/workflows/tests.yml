@@ -89,7 +89,7 @@ jobs:
             mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
             chmod +x gradlew
             nohup sh -c 'adb logcat -v time Smoke:V TestRunner:V AndroidRuntime:E Hive:V System.err:W "*:S" > logcat.txt' >/dev/null 2>&1 &
-            ./gradlew -q connectedBetaDebugAndroidTest -PhiveSmoke=true --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; adb emu kill || true; exit 1; }
+            ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; adb emu kill || true; exit 1; }
       - name: Logs
         if: always()
         run: |
