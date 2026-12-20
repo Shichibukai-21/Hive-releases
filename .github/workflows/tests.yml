@@ -101,3 +101,5 @@ jobs:
         run: |
           { find app/build/outputs/androidTest-results -name '*.xml' -exec grep -hoE '(message|type)="[^"]{0,200}' {} \; 2>/dev/null
             grep -hE 'FAILED|AssertionError|Exception|Error:' logcat.txt worker.log 2>/dev/null; } | head -n 8 | while IFS= read -r l; do echo "::error::${l:0:300}"; done
+          grep -hE '(GET|POST) /' worker.log 2>/dev/null | tail -n 10 | while IFS= read -r l; do echo "::warning::worker: ${l:0:250}"; done
+          grep -vE 'TestRunner' logcat.txt 2>/dev/null | grep -E ' [EW]/' | head -n 10 | while IFS= read -r l; do echo "::notice::phone: ${l:0:250}"; done
