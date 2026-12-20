@@ -1,6 +1,6 @@
 name: Smoke lab
 
-# Temporary, while the phone smoke test is made reliable here: runs the tests four times side by side on the Hive
+# Temporary, while the phone smoke test is made reliable here: runs the tests six times side by side on the Hive
 # ref named in the first line of requests/smoke-lab, so one push shows how often it passes. Publishes nothing.
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
           echo "Hive ${REF:-beta} = ${SHA:0:7}"; echo "sha=$SHA" >> "$GITHUB_OUTPUT"
   run:
     needs: look
-    strategy: { fail-fast: false, matrix: { try: [1, 2, 3, 4] } }
+    strategy: { fail-fast: false, matrix: { try: [1, 2, 3, 4, 5, 6] } }
     uses: ./.github/workflows/tests.yml
     with: { sha: '${{ needs.look.outputs.sha }}' }
     secrets: inherit
