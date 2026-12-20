@@ -96,3 +96,8 @@ jobs:
           echo '--- worker'; tail -n 200 worker.log || true
           echo '--- emulators'; tail -n 100 emulators.log || true
           echo '--- phone (Smoke, TestRunner, Hive, crashes)'; tail -n 400 logcat.txt || true
+      - name: Why it failed (as annotations, readable without the log)
+        if: failure()
+        run: |
+          { find app/build/outputs/androidTest-results -name '*.xml' -exec grep -hoE '(message|type)="[^"]{0,200}' {} \; 2>/dev/null
+            grep -hE 'FAILED|AssertionError|Exception|Error:' logcat.txt worker.log 2>/dev/null; } | head -n 8 | while IFS= read -r l; do echo "::error::${l:0:300}"; done
