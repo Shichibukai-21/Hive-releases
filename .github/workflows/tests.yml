@@ -103,4 +103,5 @@ jobs:
             grep -hE 'FAILED|AssertionError|Exception|Error:' logcat.txt worker.log 2>/dev/null; } | head -n 8 | while IFS= read -r l; do echo "::error::${l:0:300}"; done
           grep -vE 'wrangler:inf' worker.log 2>/dev/null | grep -iE 'bot|error|✘|fail|refus|denied' | head -n 10 | while IFS= read -r l; do echo "::warning::worker: ${l:0:250}"; done
           { npx --yes firebase-tools@13 --version; npx --yes wrangler@3.99.0 --version; } 2>/dev/null | tr '\n' ' ' | sed 's/^/::notice::versions: /'; echo
-          grep -vE 'TestRunner' logcat.txt 2>/dev/null | grep -E ' [EW]/' | head -n 10 | while IFS= read -r l; do echo "::notice::phone: ${l:0:250}"; done
+          grep -h 'E/Smoke' logcat.txt 2>/dev/null | head -n 30 | while IFS= read -r l; do echo "::warning::${l:0:300}"; done
+          grep -vE 'TestRunner|E/Smoke' logcat.txt 2>/dev/null | grep -E ' [EW]/' | head -n 10 | while IFS= read -r l; do echo "::notice::phone: ${l:0:250}"; done

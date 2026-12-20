@@ -1,0 +1,28 @@
+name: Smoke lab
+
+# Temporary, while the phone smoke test is made reliable here: runs the tests four times side by side on the Hive
+# ref named in the first line of requests/smoke-lab, so one push shows how often it passes. Publishes nothing.
+on:
+  push:
+    paths: ['requests/smoke-lab']
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    outputs: { sha: '${{ steps.pick.outputs.sha }}' }
+    steps:
+      - id: pick
+        env: { GH_TOKEN: '${{ secrets.HIVE_TOKEN }}', RT: '${{ github.token }}' }
+        run: |
+          REF=$(GH_TOKEN=$RT gh api "repos/$GITHUB_REPOSITORY/contents/requests/smoke-lab?ref=$GITHUB_SHA" --jq .content | base64 -d | head -1 | awk '{print $1}')
+          SHA=$(gh api "repos/Shichibukai-21/Hive/commits/${REF:-beta}" --jq .sha)
+          echo "Hive ${REF:-beta} = ${SHA:0:7}"; echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+  run:
+    needs: look
+    strategy: { fail-fast: false, matrix: { try: [1, 2, 3, 4] } }
+    uses: ./.github/workflows/tests.yml
+    with: { sha: '${{ needs.look.outputs.sha }}' }
+    secrets: inherit
