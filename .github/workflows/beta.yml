@@ -5,7 +5,7 @@ name: Hive Beta
 # watch.yml looks at Hive's beta every 15 minutes and starts this when it moved → unit + smoke tests → both apps built from that one commit → Hive Beta published as pre-release beta-vX.Y.Z.N,
 # Hive's APK kept as draft vX.Y.Z (marker `<!-- hive: beta=N commit=SHA code=C -->`, SHA = Hive's commit).
 # Omar's "Release this beta to main" (Worker /dev/action release) publishes that draft unchanged and moves Hive's main.
-# Also: changing requests/beta (first line: Hive branch or commit, add "dry" to build and sign without publishing),
+# Also: changing requests/beta (first line: Hive branch or commit, add "dry" to build and sign without publishing, "quick" to skip the emulator smoke test),
 # or by hand from the Actions tab.
 # Secrets: HIVE_TOKEN (reads Hive), RELEASES_TOKEN, HIVE_KEYSTORE_B64, HIVE_STORE_PASSWORD, HIVE_GOOGLE_SERVICES.
 # Logs here are public: never print source or secrets.
@@ -35,6 +35,7 @@ jobs:
       sha: ${{ steps.pick.outputs.sha }}
       go: ${{ steps.pick.outputs.go }}
       dry: ${{ steps.pick.outputs.dry }}
+      quick: ${{ steps.pick.outputs.quick }}
     steps:
       - id: pick
         env:
@@ -44,18 +45,19 @@ jobs:
           IN_DRY: ${{ inputs.dry }}
         run: |
           [ -n "$GH_TOKEN" ] || { echo "::error::HIVE_TOKEN secret is missing"; exit 1; }
-          REF=beta; DRY=false
+          REF=beta; DRY=false; QUICK=false
           case "$GITHUB_EVENT_NAME" in
             workflow_dispatch) REF="${IN_REF:-beta}"; DRY="${IN_DRY:-false}" ;;
             push)
               REQ=$(GH_TOKEN=$RT gh api "repos/$GITHUB_REPOSITORY/contents/requests/beta?ref=$GITHUB_SHA" --jq .content | base64 -d)
               REF=$(printf '%s\n' "$REQ" | head -1 | awk '{print $1}'); REF=${REF:-beta}
-              printf '%s' "$REQ" | grep -qw dry && DRY=true ;;
+              printf '%s' "$REQ" | grep -qw dry && DRY=true
+              printf '%s' "$REQ" | grep -qw quick && QUICK=true ;;
           esac
           SHA=$(gh api "repos/$HIVE/commits/$REF" --jq .sha)
           GO=true
-          echo "Hive $REF = ${SHA:0:7}; build: $GO; dry: $DRY"
-          { echo "sha=$SHA"; echo "go=$GO"; echo "dry=$DRY"; } >> "$GITHUB_OUTPUT"
+          echo "Hive $REF = ${SHA:0:7}; build: $GO; dry: $DRY; quick: $QUICK"
+          { echo "sha=$SHA"; echo "go=$GO"; echo "dry=$DRY"; echo "quick=$QUICK"; } >> "$GITHUB_OUTPUT"
 
   tests:
     needs: look
@@ -63,6 +65,7 @@ jobs:
     uses: ./.github/workflows/tests.yml
     with:
       sha: ${{ needs.look.outputs.sha }}
+      quick: ${{ needs.look.outputs.quick == 'true' }}
     secrets: inherit
 
   beta:

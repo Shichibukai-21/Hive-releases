@@ -12,6 +12,8 @@ on:
   workflow_call:
     inputs:
       sha: { type: string, required: true }
+      # "quick" in requests/beta (Omar, 4.3.10): a very light change skips the emulator smoke test, unit tests still run.
+      quick: { type: boolean, required: false, default: false }
 
 permissions:
   contents: read
@@ -37,6 +39,7 @@ jobs:
           ./gradlew -q testStableDebugUnitTest --no-daemon
 
   smoke:
+    if: ${{ !inputs.quick }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
