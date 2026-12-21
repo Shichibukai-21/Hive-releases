@@ -5,6 +5,8 @@ name: Check Hive compiles
 # Logs here are public: keep Gradle quiet and never print source or secrets.
 on:
   push:
+    # Branches only: a release's new tag (beta-v…, v…) used to start this too, on the wrong code, and fail.
+    branches: ['**']
     paths: ['requests/check']
   workflow_dispatch:
     inputs:
