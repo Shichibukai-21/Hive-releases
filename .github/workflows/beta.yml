@@ -114,6 +114,19 @@ jobs:
           for a in Hive-*.apk; do keytool -printcert -jarfile "$a" | grep -m1 'SHA256:' | sed "s|^|$a |"; done
           rm -f "$RUNNER_TEMP/hive-release.jks"
 
+      # The crash key: R8 renames everything, so a crash report from a beta reads "g4.Mt.r" until it's decoded with
+      # this build's own mapping. Kept 90 days as a workflow artifact (not on the release).
+      - name: Keep the crash key (R8 mapping)
+        if: env.DRY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapping-${{ env.APPVER }}-beta${{ env.BETA }}
+          path: |
+            app/build/outputs/mapping/betaRelease/mapping.txt
+            app/build/outputs/mapping/stableRelease/mapping.txt
+          retention-days: 90
+          if-no-files-found: warn
+
       - name: Stamp the releases repo
         if: env.DRY != 'true'
         run: |
