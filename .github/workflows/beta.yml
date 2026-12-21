@@ -11,6 +11,8 @@ name: Hive Beta
 # Logs here are public: never print source or secrets.
 on:
   push:
+    # Branches only: a release's new tag (beta-v…, v…) used to start this too, on the wrong code, and fail.
+    branches: ['**']
     paths: ['requests/beta']
   workflow_dispatch:
     inputs:
