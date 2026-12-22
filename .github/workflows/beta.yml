@@ -146,9 +146,12 @@ jobs:
       - name: Publish Hive Beta
         if: env.DRY != 'true'
         run: |
+          # whatsnew.md is what friends read: everything since the last Hive release. whatsnew-beta.md is only for Omar's
+          # beta: what changed since the beta before it. Without one, the beta shows the full list.
+          BETANOTES=whatsnew.md; [ -s whatsnew-beta.md ] && BETANOTES=whatsnew-beta.md
           gh release create "beta-v$APPVER.$BETA" "Hive-Beta-$APPVER-beta$BETA.apk" -R "$REL" \
             --target main --prerelease --latest=false \
-            --title "Hive Beta $APPVER beta $BETA$APPTITLE" --notes-file whatsnew.md
+            --title "Hive Beta $APPVER beta $BETA$APPTITLE" --notes-file "$BETANOTES"
 
       - name: Keep Hive's APK waiting for Omar's release
         if: env.DRY != 'true'
