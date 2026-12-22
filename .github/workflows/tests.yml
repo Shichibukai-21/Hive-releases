@@ -58,7 +58,7 @@ jobs:
           mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
           chmod +x gradlew
           # A download that hiccups isn't a broken Hive: three tries at fetching what the build needs.
-          for i in 1 2 3; do ./gradlew -q help --no-daemon && break; sleep 30; done
+          for i in 1 2 3; do ./gradlew -q help --no-daemon && break; sleep $((i * 60)); done
           ./gradlew -q testStableDebugUnitTest --no-daemon
 
   smoke:
@@ -114,7 +114,7 @@ jobs:
         run: |
           mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
           chmod +x gradlew
-          for i in 1 2 3; do ./gradlew -q assembleBetaDebug assembleBetaDebugAndroidTest -PhiveSmoke=true --no-daemon && break; sleep 30; done
+          for i in 1 2 3; do ./gradlew -q assembleBetaDebug assembleBetaDebugAndroidTest -PhiveSmoke=true --no-daemon && break; sleep $((i * 60)); done
           # The compiler stays behind holding gigabytes the emulator needs.
           pkill -f KotlinCompileDaemon || true; free -m
       - name: Phone smoke (Hive Beta on an emulator)
