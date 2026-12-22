@@ -57,6 +57,8 @@ jobs:
           printf '%s' "$PLACEHOLDER_GS" > app/google-services.json
           mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
           chmod +x gradlew
+          # A download that hiccups isn't a broken Hive: three tries at fetching what the build needs.
+          for i in 1 2 3; do ./gradlew -q help --no-daemon && break; sleep 30; done
           ./gradlew -q testStableDebugUnitTest --no-daemon
 
   smoke:
@@ -104,6 +106,11 @@ jobs:
         run: PROJECT=hive-check node tools/smoke-worker.mjs
       - name: Account for the phone
         run: node tools/smoke-setup.mjs
+      - name: What the build needs
+        run: |
+          mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
+          chmod +x gradlew
+          for i in 1 2 3; do ./gradlew -q assembleBetaDebug assembleBetaDebugAndroidTest -PhiveSmoke=true --no-daemon && break; sleep 30; done
       - name: Phone smoke (Hive Beta on an emulator)
         # Its own limit, below the job's 45 minutes, so the Logs step still runs when something hangs.
         timeout-minutes: 40
@@ -116,8 +123,6 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
           script: |
-            mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
-            chmod +x gradlew
             nohup sh -c 'adb logcat -v time Smoke:V Screens:V TestRunner:V AndroidRuntime:E Hive:V System.err:W "*:S" > logcat.txt' >/dev/null 2>&1 &
             ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; adb emu kill || true; exit 1; }
       - name: Logs
