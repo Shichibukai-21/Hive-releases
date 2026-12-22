@@ -47,9 +47,9 @@ jobs:
         run: |
           [ -f config/detekt/detekt.yml ] || { echo "No checks on this Hive commit"; exit 0; }
           FAIL=0
-          ./gradlew -q detekt --no-daemon > detekt.txt 2>&1 || FAIL=1
+          ./gradlew -q detekt --no-daemon > detekt.txt 2>&1 || { FAIL=1; echo '::error::detekt failed'; }
           grep -E '\.kt:[0-9]+' detekt.txt | sed -E 's#.*/(app/src/[^:]+):([0-9]+):[0-9]+: (.*)#::error file=\1,line=\2::detekt: \3#' | head -n 40
-          ./gradlew -q lintStableDebug --no-daemon > /dev/null 2>&1 || FAIL=1
+          ./gradlew -q lintStableDebug --no-daemon > /dev/null 2>&1 || { FAIL=1; echo '::error::lint failed'; }
           [ -f app/build/reports/lint.txt ] && grep -E '^[^ ].*:[0-9]+: (Error|Warning):' app/build/reports/lint.txt | sed -E 's#^.*/(app/src/[^:]+):([0-9]+): (Error|Warning): (.*)#::error file=\1,line=\2::lint: \4#' | head -n 40
-          ./gradlew -q verifyRoborazziStableDebug --no-daemon > shots.txt 2>&1 || { FAIL=1; grep -oE '[a-z_]+_(dark|light)(_compare)?\.png' shots.txt | sort -u | sed 's/^/::error::screenshot changed: /'; }
+          ./gradlew -q verifyRoborazziStableDebug --no-daemon > shots.txt 2>&1 || { FAIL=1; echo '::error::screenshots failed'; grep -oE '[a-z0-9_]+\.png|[A-Za-z]+Test > [A-Za-z0-9_ ]+ FAILED|[A-Za-z]+Shots > [A-Za-z0-9_ ]+ FAILED' shots.txt | sort -u | sed 's/^/::error::screenshot changed: /'; }
           exit $FAIL

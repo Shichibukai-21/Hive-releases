@@ -111,6 +111,8 @@ jobs:
           mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
           chmod +x gradlew
           for i in 1 2 3; do ./gradlew -q assembleBetaDebug assembleBetaDebugAndroidTest -PhiveSmoke=true --no-daemon && break; sleep 30; done
+          # The compiler stays behind holding gigabytes the emulator needs.
+          pkill -f KotlinCompileDaemon || true; free -m
       - name: Phone smoke (Hive Beta on an emulator)
         # Its own limit, below the job's 45 minutes, so the Logs step still runs when something hangs.
         timeout-minutes: 40
@@ -120,14 +122,16 @@ jobs:
           target: google_apis
           arch: x86_64
           disk-size: 3000M
+          ram-size: 3072M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
           script: |
             nohup sh -c 'adb logcat -v time Smoke:V Screens:V TestRunner:V AndroidRuntime:E Hive:V System.err:W "*:S" > logcat.txt' >/dev/null 2>&1 &
-            ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; adb emu kill || true; exit 1; }
+            ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; timeout 30 adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; timeout 20 adb emu kill || true; exit 1; }
       - name: Logs
         if: always()
         run: |
+          echo '--- memory, and anything the machine killed'; free -m; sudo dmesg 2>/dev/null | grep -iE 'out of memory|killed process|segfault|qemu' | tail -n 5 || true
           echo '--- worker'; tail -n 200 worker.log || true
           echo '--- emulators'; tail -n 100 emulators.log || true
           echo '--- phone (Smoke, TestRunner, Hive, crashes)'; tail -n 400 logcat.txt || true
