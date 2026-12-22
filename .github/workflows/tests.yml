@@ -5,7 +5,14 @@ name: Hive tests
 # The code comes from the private Shichibukai-21/Hive repo (HIVE_TOKEN reads it); this repo is public, so the
 # minutes are free. beta.yml calls this; the Developer page's "Run the tests" button starts it by hand.
 # Logs here are public: keep Gradle quiet (-q) and never print source or secrets.
+# 4.5.0: also every night on Hive's beta (GitHub mails the owner only when it fails), and when requests/tests changes
+# (first line: the Hive branch or commit).
 on:
+  schedule:
+    - cron: '23 1 * * *'
+  push:
+    branches: ['**']
+    paths: ['requests/tests']
   workflow_dispatch:
     inputs:
       ref: { description: Hive branch or commit, default: beta }
@@ -19,13 +26,27 @@ permissions:
   contents: read
 
 env:
-  REF: ${{ inputs.sha || inputs.ref }}
   # A stand-in Firebase config: the tests never talk to Firebase.
   PLACEHOLDER_GS: '{"project_info":{"project_number":"1","project_id":"hive-check","storage_bucket":"hive-check.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:1:android:1","android_client_info":{"package_name":"app.hive.chat"}},"oauth_client":[{"client_id":"placeholder.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"placeholder"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}},{"client_info":{"mobilesdk_app_id":"1:1:android:2","android_client_info":{"package_name":"app.hive.chat.beta"}},"oauth_client":[{"client_id":"placeholder.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"placeholder"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}'
 
 jobs:
-  unit:
+  which:
     runs-on: ubuntu-latest
+    outputs: { ref: '${{ steps.r.outputs.ref }}' }
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_REF: ${{ inputs.sha || inputs.ref }}
+        run: |
+          REF="$IN_REF"
+          if [ -z "$REF" ] && [ "$GITHUB_EVENT_NAME" = push ]; then REF=$(gh api "repos/$GITHUB_REPOSITORY/contents/requests/tests?ref=$GITHUB_SHA" --jq .content | base64 -d | head -1 | awk '{print $1}'); fi
+          echo "ref=${REF:-beta}" >> "$GITHUB_OUTPUT"
+
+  unit:
+    needs: which
+    runs-on: ubuntu-latest
+    env: { REF: '${{ needs.which.outputs.ref }}' }
     steps:
       - uses: actions/checkout@v4
         with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}' }
@@ -39,9 +60,15 @@ jobs:
           ./gradlew -q testStableDebugUnitTest --no-daemon
 
   smoke:
+    needs: which
     if: ${{ !inputs.quick }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env: { REF: '${{ needs.which.outputs.ref }}' }
+    strategy:
+      fail-fast: false
+      # Android 11, and 14 for what only newer phones draw (shaders, blur, the language switch).
+      matrix: { api: [30, 34] }
     steps:
       - uses: actions/checkout@v4
         with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}' }
@@ -79,10 +106,10 @@ jobs:
         run: node tools/smoke-setup.mjs
       - name: Phone smoke (Hive Beta on an emulator)
         # Its own limit, below the job's 45 minutes, so the Logs step still runs when something hangs.
-        timeout-minutes: 25
+        timeout-minutes: 40
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 30
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           disk-size: 3000M
@@ -91,7 +118,7 @@ jobs:
           script: |
             mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
             chmod +x gradlew
-            nohup sh -c 'adb logcat -v time Smoke:V TestRunner:V AndroidRuntime:E Hive:V System.err:W "*:S" > logcat.txt' >/dev/null 2>&1 &
+            nohup sh -c 'adb logcat -v time Smoke:V Screens:V TestRunner:V AndroidRuntime:E Hive:V System.err:W "*:S" > logcat.txt' >/dev/null 2>&1 &
             ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; adb emu kill || true; exit 1; }
       - name: Logs
         if: always()
@@ -106,5 +133,5 @@ jobs:
             grep -hE 'FAILED|AssertionError|Exception|Error:' logcat.txt worker.log 2>/dev/null; } | head -n 8 | while IFS= read -r l; do echo "::error::${l:0:300}"; done
           grep -vE 'wrangler:inf' worker.log 2>/dev/null | grep -iE 'bot|error|✘|fail|refus|denied' | head -n 10 | while IFS= read -r l; do echo "::warning::worker: ${l:0:250}"; done
           { npx --yes firebase-tools@13 --version; npx --yes wrangler@3.99.0 --version; } 2>/dev/null | tr '\n' ' ' | sed 's/^/::notice::versions: /'; echo
-          grep -h 'E/Smoke' logcat.txt 2>/dev/null | head -n 30 | while IFS= read -r l; do echo "::warning::${l:0:300}"; done
+          { grep -h 'E/Smoke' logcat.txt; grep -h 'I/Screens' logcat.txt | tail -n 3; } 2>/dev/null | head -n 30 | while IFS= read -r l; do echo "::warning::${l:0:300}"; done
           grep -vE 'TestRunner|E/Smoke' logcat.txt 2>/dev/null | grep -E ' [EW]/' | head -n 10 | while IFS= read -r l; do echo "::notice::phone: ${l:0:250}"; done
