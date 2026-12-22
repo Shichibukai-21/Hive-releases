@@ -70,7 +70,12 @@ jobs:
     strategy:
       fail-fast: false
       # Android 11, and 14 for what only newer phones draw (shaders, blur, the language switch).
-      matrix: { api: [30, 34] }
+      matrix:
+        include:
+          - { api: 30, gpu: swiftshader_indirect }
+          - { api: 34, gpu: lavapipe }
+          - { api: 34, gpu: swangle_indirect }
+          - { api: 33, gpu: swiftshader_indirect }
     steps:
       - uses: actions/checkout@v4
         with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}' }
@@ -124,7 +129,7 @@ jobs:
           disk-size: 3000M
           ram-size: 3072M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -no-metrics
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -no-snapshot -no-metrics
           script: |
             nohup sh -c 'adb logcat -v time Smoke:V Screens:V TestRunner:V AndroidRuntime:E Hive:V System.err:W "*:S" > logcat.txt' >/dev/null 2>&1 &
             ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; timeout 30 adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; timeout 20 adb emu kill || true; exit 1; }
