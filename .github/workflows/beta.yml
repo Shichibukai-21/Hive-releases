@@ -119,6 +119,13 @@ jobs:
           for a in Hive-*.apk; do keytool -printcert -jarfile "$a" | grep -m1 'SHA256:' | sed "s|^|$a |"; done
           rm -f "$RUNNER_TEMP/hive-release.jks"
 
+      # Android never speeds up a method over 10,000 code units; the chat screen was one for a year. Names stay out of the log.
+      - name: No method too big for Android to speed up
+        run: |
+          [ -f tools/method-sizes.py ] || exit 0
+          python3 tools/method-sizes.py Hive-Beta-$APPVER-beta$BETA.apk app/build/outputs/mapping/betaRelease/mapping.txt > sizes.txt 2>&1 \
+            || { echo "::error::A method is over 10,000 units (tools/method-sizes.py on Hive names it)"; exit 1; }
+
       # The crash key: R8 renames everything, so a crash report from a beta reads "g4.Mt.r" until it's decoded with
       # this build's own mapping. Kept 90 days as a workflow artifact (not on the release).
       - name: Keep the crash key (R8 mapping)
@@ -146,9 +153,12 @@ jobs:
       - name: Publish Hive Beta
         if: env.DRY != 'true'
         run: |
+          # whatsnew.md is what friends read: everything since the last Hive release. whatsnew-beta.md is only for Omar's
+          # beta: what changed since the beta before it. Without one, the beta shows the full list.
+          BETANOTES=whatsnew.md; [ -s whatsnew-beta.md ] && BETANOTES=whatsnew-beta.md
           gh release create "beta-v$APPVER.$BETA" "Hive-Beta-$APPVER-beta$BETA.apk" -R "$REL" \
             --target main --prerelease --latest=false \
-            --title "Hive Beta $APPVER beta $BETA$APPTITLE" --notes-file whatsnew.md
+            --title "Hive Beta $APPVER beta $BETA$APPTITLE" --notes-file "$BETANOTES"
 
       - name: Keep Hive's APK waiting for Omar's release
         if: env.DRY != 'true'
