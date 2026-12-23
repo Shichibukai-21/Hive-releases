@@ -68,10 +68,12 @@ jobs:
       quick: ${{ needs.look.outputs.quick == 'true' }}
     secrets: inherit
 
+  # 4.5.0 beta 6 (Omar: "20 minutes is too much"): the build doesn't wait for the tests to start, only to publish.
   beta:
-    needs: [look, tests]
+    needs: look
     if: needs.look.outputs.go == 'true'
     runs-on: ubuntu-latest
+    permissions: { contents: read, actions: read }
     env:
       GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
       SHA: ${{ needs.look.outputs.sha }}
@@ -109,20 +111,16 @@ jobs:
           mkdir -p ~/.gradle
           printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=%s\n' "$RUNNER_TEMP/hive-release.jks" "$KP" >> ~/.gradle/gradle.properties
 
-      - name: Build both apps (minified, signed)
+      - name: Build Hive Beta (minified, signed)
         run: |
           chmod +x gradlew
-          ./gradlew -q assembleStableRelease assembleBetaRelease -PbetaNumber=$BETA --no-daemon
-          cp app/build/outputs/apk/stable/release/app-stable-release.apk Hive-$APPVER.apk
+          ./gradlew -q assembleBetaRelease -PbetaNumber=$BETA --no-daemon
           cp app/build/outputs/apk/beta/release/app-beta-release.apk Hive-Beta-$APPVER-beta$BETA.apk
           # What Android should prepare ahead, for the phone to install beside the app (4.5.0). An older version has none: then there's only the app.
-          for f in stable:Hive-$APPVER beta:Hive-Beta-$APPVER-beta$BETA; do
-            dm="app/build/outputs/apk/${f%%:*}/release/baselineProfiles/0/app-${f%%:*}-release.dm"
-            [ -s "$dm" ] && cp "$dm" "${f#*:}.dm" || true
-          done
+          dm=app/build/outputs/apk/beta/release/baselineProfiles/0/app-beta-release.dm
+          [ -s "$dm" ] && cp "$dm" "Hive-Beta-$APPVER-beta$BETA.dm" || true
           # Same key as every earlier release, or phones refuse the update.
-          for a in Hive-*.apk; do keytool -printcert -jarfile "$a" | grep -m1 'SHA256:' | sed "s|^|$a |"; done
-          rm -f "$RUNNER_TEMP/hive-release.jks"
+          keytool -printcert -jarfile Hive-Beta-$APPVER-beta$BETA.apk | grep -m1 'SHA256:'
 
       # Android never speeds up a method over 10,000 code units; the chat screen was one for a year. Names stay out of the log.
       - name: No method too big for Android to speed up
@@ -138,11 +136,23 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mapping-${{ env.APPVER }}-beta${{ env.BETA }}
-          path: |
-            app/build/outputs/mapping/betaRelease/mapping.txt
-            app/build/outputs/mapping/stableRelease/mapping.txt
+          path: app/build/outputs/mapping/betaRelease/mapping.txt
           retention-days: 90
           if-no-files-found: warn
+
+      # Nothing goes out before every test has passed (or was skipped by "quick").
+      - name: Wait for the tests
+        env:
+          RT: ${{ github.token }}
+        run: |
+          for i in $(seq 180); do
+            JOBS=$(GH_TOKEN=$RT gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[] | select(.name | startswith("tests")) | "\(.name)|\(.status)|\(.conclusion)"' || true)
+            if printf '%s\n' "$JOBS" | grep -qE '\|completed\|(failure|cancelled|timed_out)$'; then echo "::error::The tests failed: nothing is published"; exit 1; fi
+            if printf '%s\n' "$JOBS" | grep -q '^tests / unit|completed|success$' && printf '%s\n' "$JOBS" | grep -q '^tests / smoke' \
+              && ! printf '%s\n' "$JOBS" | grep -qvE '\|completed\|(success|skipped)$'; then echo "Tests passed"; exit 0; fi
+            sleep 10
+          done
+          echo "::error::The tests didn't finish"; exit 1
 
       - name: Stamp the releases repo
         if: env.DRY != 'true'
@@ -165,6 +175,28 @@ jobs:
           gh release create "beta-v$APPVER.$BETA" "Hive-Beta-$APPVER-beta$BETA.apk" ${WARM:+"$WARM"} -R "$REL" \
             --target main --prerelease --latest=false \
             --title "Hive Beta $APPVER beta $BETA$APPTITLE" --notes-file "$BETANOTES"
+
+      # The same code as Hive, after the beta is out: only the draft below waits for it.
+      - name: Build Hive (minified, signed)
+        run: |
+          ./gradlew -q assembleStableRelease -PbetaNumber=$BETA --no-daemon
+          cp app/build/outputs/apk/stable/release/app-stable-release.apk Hive-$APPVER.apk
+          dm=app/build/outputs/apk/stable/release/baselineProfiles/0/app-stable-release.dm
+          [ -s "$dm" ] && cp "$dm" "Hive-$APPVER.dm" || true
+          keytool -printcert -jarfile Hive-$APPVER.apk | grep -m1 'SHA256:'
+
+      - name: The signing key goes
+        if: always()
+        run: rm -f "$RUNNER_TEMP/hive-release.jks"
+
+      - name: Keep Hive's crash key
+        if: env.DRY != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapping-${{ env.APPVER }}-beta${{ env.BETA }}-hive
+          path: app/build/outputs/mapping/stableRelease/mapping.txt
+          retention-days: 90
+          if-no-files-found: warn
 
       - name: Keep Hive's APK waiting for Omar's release
         if: env.DRY != 'true'
