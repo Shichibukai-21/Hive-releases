@@ -120,7 +120,8 @@ jobs:
           dm=app/build/outputs/apk/beta/release/baselineProfiles/0/app-beta-release.dm
           [ -s "$dm" ] && cp "$dm" "Hive-Beta-$APPVER-beta$BETA.dm" || true
           # Same key as every earlier release, or phones refuse the update.
-          keytool -printcert -jarfile Hive-Beta-$APPVER-beta$BETA.apk | grep -m1 'SHA256:'
+          # Only shown: an app signed the newer way has nothing for keytool to print, and that's no failure.
+          keytool -printcert -jarfile Hive-Beta-$APPVER-beta$BETA.apk | grep -m1 'SHA256:' || true
 
       # Android never speeds up a method over 10,000 code units; the chat screen was one for a year. Names stay out of the log.
       - name: No method too big for Android to speed up
@@ -183,7 +184,7 @@ jobs:
           cp app/build/outputs/apk/stable/release/app-stable-release.apk Hive-$APPVER.apk
           dm=app/build/outputs/apk/stable/release/baselineProfiles/0/app-stable-release.dm
           [ -s "$dm" ] && cp "$dm" "Hive-$APPVER.dm" || true
-          keytool -printcert -jarfile Hive-$APPVER.apk | grep -m1 'SHA256:'
+          keytool -printcert -jarfile Hive-$APPVER.apk | grep -m1 'SHA256:' || true
 
       - name: The signing key goes
         if: always()
