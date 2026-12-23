@@ -1,0 +1,114 @@
+name: Pick words lab
+
+# One screen test on Android 14, three times over: is what it doesn't find really gone? (first line of requests/lab: the Hive commit)
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['requests/lab']
+
+permissions:
+  contents: read
+
+env:
+  # A stand-in Firebase config: the tests never talk to Firebase.
+  PLACEHOLDER_GS: '{"project_info":{"project_number":"1","project_id":"hive-check","storage_bucket":"hive-check.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:1:android:1","android_client_info":{"package_name":"app.hive.chat"}},"oauth_client":[{"client_id":"placeholder.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"placeholder"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}},{"client_info":{"mobilesdk_app_id":"1:1:android:2","android_client_info":{"package_name":"app.hive.chat.beta"}},"oauth_client":[{"client_id":"placeholder.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"placeholder"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}'
+
+jobs:
+  which:
+    runs-on: ubuntu-latest
+    outputs: { ref: '${{ steps.r.outputs.ref }}' }
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_REF: ''
+        run: |
+          REF="$IN_REF"
+          if [ -z "$REF" ] && [ "$GITHUB_EVENT_NAME" = push ]; then REF=$(gh api "repos/$GITHUB_REPOSITORY/contents/requests/lab?ref=$GITHUB_SHA" --jq .content | base64 -d | head -1 | awk '{print $1}'); fi
+          echo "ref=${REF:-beta}" >> "$GITHUB_OUTPUT"
+
+  smoke:
+    needs: which
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env: { REF: '${{ needs.which.outputs.ref }}' }
+    strategy:
+      fail-fast: false
+      # Android 11, and 14 for what only newer phones draw (shaders, blur, the language switch).
+      matrix:
+        api: [34]
+        gpu: [lavapipe]
+        go: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}' }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Free disk for the emulator
+        # The runner has about 7.3 GB free; the emulator's data partition alone needs 7.4 GB.
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules/@aws-cdk || true
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Placeholder google-services.json
+        run: printf '%s' "$PLACEHOLDER_GS" > app/google-services.json
+      - name: Firebase emulators
+        run: |
+          cp firestore.rules tools/smoke/firestore.rules
+          cd tools/smoke
+          nohup npx --yes firebase-tools@13 emulators:start --only auth,firestore --project hive-check > ../../emulators.log 2>&1 &
+          for i in $(seq 1 90); do curl -s 127.0.0.1:8080 >/dev/null && curl -s 127.0.0.1:9099 >/dev/null && exit 0; sleep 2; done
+          cat ../../emulators.log; exit 1
+      - name: Worker in test mode
+        run: |
+          cd worker && nohup npx --yes wrangler@3.99.0 dev --port 8787 --ip 127.0.0.1 --var TEST_MODE:1 --var PROJECT_ID:hive-check --var OWNER_UID:smokeOmar > ../worker.log 2>&1 &
+          for i in $(seq 1 90); do curl -s 127.0.0.1:8787/test/pushes >/dev/null && exit 0; sleep 2; done
+          cat worker.log; exit 1
+      - name: Worker smoke (B-4 text, photo, call)
+        run: PROJECT=hive-check node tools/smoke-worker.mjs
+      - name: Account for the phone
+        run: node tools/smoke-setup.mjs
+      - name: What the build needs
+        run: |
+          mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
+          chmod +x gradlew
+          for i in 1 2 3; do ./gradlew -q assembleBetaDebug assembleBetaDebugAndroidTest -PhiveSmoke=true --no-daemon && break; sleep $((i * 60)); done
+          # The compiler stays behind holding gigabytes the emulator needs.
+          pkill -f KotlinCompileDaemon || true; free -m
+      - name: Phone smoke (Hive Beta on an emulator)
+        # Its own limit, below the job's 45 minutes, so the Logs step still runs when something hangs.
+        timeout-minutes: 40
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          disk-size: 3000M
+          ram-size: 3072M
+          disable-animations: true
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -no-snapshot -no-metrics
+          script: |
+            nohup sh -c 'adb logcat -v time Smoke:V Screens:V TestRunner:V AndroidRuntime:E Hive:V System.err:W "*:S" > logcat.txt' >/dev/null 2>&1 &
+            ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true -Pandroid.testInstrumentationRunnerArguments.class=app.hive.ScreensTest#f_pickWords --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; timeout 30 adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; timeout 20 adb emu kill || true; exit 1; }
+      - name: Logs
+        if: always()
+        run: |
+          echo '--- memory, and anything the machine killed'; free -m; sudo dmesg 2>/dev/null | grep -iE 'out of memory|killed process|segfault|qemu' | tail -n 5 || true
+          echo '--- worker'; tail -n 200 worker.log || true
+          echo '--- emulators'; tail -n 100 emulators.log || true
+          echo '--- phone (Smoke, TestRunner, Hive, crashes)'; tail -n 400 logcat.txt || true
+      - name: Why it failed (as annotations, readable without the log)
+        if: failure()
+        run: |
+          { find app/build/outputs/androidTest-results -name '*.xml' -exec grep -hoE '(message|type)="[^"]{0,200}' {} \; 2>/dev/null
+            grep -hE 'FAILED|AssertionError|Exception|Error:' logcat.txt worker.log 2>/dev/null; } | head -n 8 | while IFS= read -r l; do echo "::error::${l:0:300}"; done
+          grep -vE 'wrangler:inf' worker.log 2>/dev/null | grep -iE 'bot|error|✘|fail|refus|denied' | head -n 10 | while IFS= read -r l; do echo "::warning::worker: ${l:0:250}"; done
+          { npx --yes firebase-tools@13 --version; npx --yes wrangler@3.99.0 --version; } 2>/dev/null | tr '\n' ' ' | sed 's/^/::notice::versions: /'; echo
+          { grep -h 'E/Smoke' logcat.txt; grep -h 'I/Screens' logcat.txt | tail -n 3; } 2>/dev/null | head -n 30 | while IFS= read -r l; do echo "::warning::${l:0:300}"; done
+          grep -vE 'TestRunner|E/Smoke' logcat.txt 2>/dev/null | grep -E ' [EW]/' | head -n 10 | while IFS= read -r l; do echo "::notice::phone: ${l:0:250}"; done
