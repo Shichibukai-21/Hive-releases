@@ -115,6 +115,11 @@ jobs:
           ./gradlew -q assembleStableRelease assembleBetaRelease -PbetaNumber=$BETA --no-daemon
           cp app/build/outputs/apk/stable/release/app-stable-release.apk Hive-$APPVER.apk
           cp app/build/outputs/apk/beta/release/app-beta-release.apk Hive-Beta-$APPVER-beta$BETA.apk
+          # What Android should prepare ahead, for the phone to install beside the app (4.5.0). An older version has none: then there's only the app.
+          for f in stable:Hive-$APPVER beta:Hive-Beta-$APPVER-beta$BETA; do
+            dm="app/build/outputs/apk/${f%%:*}/release/baselineProfiles/0/app-${f%%:*}-release.dm"
+            [ -s "$dm" ] && cp "$dm" "${f#*:}.dm" || true
+          done
           # Same key as every earlier release, or phones refuse the update.
           for a in Hive-*.apk; do keytool -printcert -jarfile "$a" | grep -m1 'SHA256:' | sed "s|^|$a |"; done
           rm -f "$RUNNER_TEMP/hive-release.jks"
@@ -156,7 +161,8 @@ jobs:
           # whatsnew.md is what friends read: everything since the last Hive release. whatsnew-beta.md is only for Omar's
           # beta: what changed since the beta before it. Without one, the beta shows the full list.
           BETANOTES=whatsnew.md; [ -s whatsnew-beta.md ] && BETANOTES=whatsnew-beta.md
-          gh release create "beta-v$APPVER.$BETA" "Hive-Beta-$APPVER-beta$BETA.apk" -R "$REL" \
+          WARM="Hive-Beta-$APPVER-beta$BETA.dm"; [ -s "$WARM" ] || WARM=
+          gh release create "beta-v$APPVER.$BETA" "Hive-Beta-$APPVER-beta$BETA.apk" ${WARM:+"$WARM"} -R "$REL" \
             --target main --prerelease --latest=false \
             --title "Hive Beta $APPVER beta $BETA$APPTITLE" --notes-file "$BETANOTES"
 
@@ -168,5 +174,6 @@ jobs:
             gh api -X DELETE "repos/$REL/releases/$id"
           done
           { cat whatsnew.md; echo; echo "<!-- hive: beta=$BETA commit=$SHA code=$(grep -oP 'versionCode = \K[0-9]+' app/build.gradle.kts) -->"; } > notes.md
-          gh release create "v$APPVER" "Hive-$APPVER.apk" -R "$REL" --draft --target main \
+          WARM="Hive-$APPVER.dm"; [ -s "$WARM" ] || WARM=
+          gh release create "v$APPVER" "Hive-$APPVER.apk" ${WARM:+"$WARM"} -R "$REL" --draft --target main \
             --title "Hive $APPVER$APPTITLE" --notes-file notes.md

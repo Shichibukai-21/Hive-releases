@@ -59,7 +59,9 @@ jobs:
           chmod +x gradlew
           # A download that hiccups isn't a broken Hive: three tries at fetching what the build needs.
           for i in 1 2 3; do ./gradlew -q help --no-daemon && break; sleep $((i * 60)); done
-          ./gradlew -q testStableDebugUnitTest --no-daemon
+          # The tests that draw need a copy of Android, fetched while they run: when that download fails they all fail at once, so
+          # one more run decides. A real failure fails both times.
+          ./gradlew -q testStableDebugUnitTest --no-daemon || { sleep 60; ./gradlew -q testStableDebugUnitTest --no-daemon; }
 
   smoke:
     needs: which
