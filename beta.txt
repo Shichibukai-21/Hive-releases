@@ -1,1 +1,1 @@
-beta 4.5.0.4 5ceff20cf3e5f27b700c0cad6affe7dd54d6f4cb
+beta 4.5.0.5 433e5d0f245ca259aa388cadaa4625ba334861ba
