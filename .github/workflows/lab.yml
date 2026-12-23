@@ -1,6 +1,6 @@
 name: Pick words lab
 
-# One screen test on Android 14, three times over: is what it doesn't find really gone? (first line of requests/lab: the Hive commit)
+# The screen tests on Android 14, three times over: is what it doesn't find really gone? (first line of requests/lab: the Hive commit)
 on:
   push:
     branches: ['claude/**']
@@ -95,7 +95,7 @@ jobs:
           emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -no-snapshot -no-metrics
           script: |
             nohup sh -c 'adb logcat -v time Smoke:V Screens:V TestRunner:V AndroidRuntime:E Hive:V System.err:W "*:S" > logcat.txt' >/dev/null 2>&1 &
-            ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true -Pandroid.testInstrumentationRunnerArguments.class=app.hive.ScreensTest#f_pickWords --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; timeout 30 adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; timeout 20 adb emu kill || true; exit 1; }
+            ./gradlew connectedBetaDebugAndroidTest -PhiveSmoke=true -Pandroid.testInstrumentationRunnerArguments.class=app.hive.ScreensTest --no-daemon || { find app/build/outputs/androidTest-results -name '*.xml' -exec cat {} \; ; timeout 30 adb logcat -d | grep -E 'TestRunner|AndroidRuntime|Hive|Caused by|Exception' | tail -n 300; tail -n 400 logcat.txt; timeout 20 adb emu kill || true; exit 1; }
       - name: Logs
         if: always()
         run: |
