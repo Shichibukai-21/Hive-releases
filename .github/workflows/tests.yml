@@ -52,6 +52,9 @@ jobs:
         with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}' }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17, cache: gradle }
+      # The Android the drawing tests need, kept once it's been fetched.
+      - uses: actions/cache@v4
+        with: { path: ~/.m2/repository/org/robolectric, key: robolectric-4.14.1 }
       - name: Unit tests
         run: |
           printf '%s' "$PLACEHOLDER_GS" > app/google-services.json
@@ -61,7 +64,8 @@ jobs:
           for i in 1 2 3; do ./gradlew -q help --no-daemon && break; sleep $((i * 60)); done
           # The tests that draw need a copy of Android, fetched while they run: when that download fails they all fail at once, so
           # one more run decides. A real failure fails both times.
-          ./gradlew -q testStableDebugUnitTest --no-daemon || { sleep 60; ./gradlew -q testStableDebugUnitTest --no-daemon; }
+          ./gradlew -q testStableDebugUnitTest --no-daemon || { sleep 60; ./gradlew -q testStableDebugUnitTest --no-daemon; } || {
+            grep -hoE '<failure message="[^"]{0,200}' app/build/test-results/testStableDebugUnitTest/*.xml | sort | uniq -c | sort -rn | head -n 4 | sed 's/^/::error::/'; exit 1; }
 
   smoke:
     needs: which
