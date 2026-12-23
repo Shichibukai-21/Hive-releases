@@ -1,0 +1,37 @@
+name: Hunt a crash in the tests
+# 4.5.1: something ends the test process now and then ("exit value 10"). Runs the tests on several machines and names the error and the
+# Hive lines it passed, never the message or the source (these logs are public).
+on:
+  push:
+    paths: ['requests/hunt']
+permissions: { contents: read }
+jobs:
+  hunt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: rel }
+      - run: echo "REF=$(head -1 rel/requests/hunt | awk '{print $1}')" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with: { repository: Shichibukai-21/Hive, ref: '${{ env.REF }}', token: '${{ secrets.HIVE_TOKEN }}', path: hive }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: actions/cache/restore@v4
+        with: { path: ~/.m2/repository/org/robolectric, key: robolectric-4.14.1 }
+      - name: Test
+        working-directory: hive
+        env:
+          PLACEHOLDER_GS: '{"project_info":{"project_number":"1","project_id":"hive-check","storage_bucket":"hive-check.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:1:android:1","android_client_info":{"package_name":"app.hive.chat"}},"oauth_client":[{"client_id":"placeholder.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"placeholder"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}},{"client_info":{"mobilesdk_app_id":"1:1:android:2","android_client_info":{"package_name":"app.hive.chat.beta"}},"oauth_client":[{"client_id":"placeholder.apps.googleusercontent.com","client_type":3}],"api_key":[{"current_key":"placeholder"}],"services":{"appinvite_service":{"other_platform_oauth_client":[]}}}],"configuration_version":"1"}'
+        run: |
+          printf '%s' "$PLACEHOLDER_GS" > app/google-services.json
+          mkdir -p ~/.gradle && printf 'HIVE_STORE_FILE=%s\nHIVE_STORE_PASSWORD=unused\n' "$PWD/none.jks" >> ~/.gradle/gradle.properties
+          sed -i 's|^            runCatching { record(e, t.name) }$|            runCatching { File("/tmp/crash.txt").appendText("THREAD " + t.name + "\\n" + e.stackTraceToString() + "\\n") }\n&|' app/src/main/java/app/hive/data/CrashGuard.kt
+          grep -c 'tmp/crash.txt' app/src/main/java/app/hive/data/CrashGuard.kt
+          chmod +x gradlew
+          for i in 1 2 3; do
+            ./gradlew -q testStableDebugUnitTest --rerun > out.txt 2>&1 && echo "run $i passed" || { echo "run $i failed"; grep -oE "[0-9]+ tests completed.*|non-zero exit value [0-9]+|^[A-Za-z]+ > .* FAILED" out.txt | head -8; break; }
+          done
+          [ -f /tmp/crash.txt ] || { echo "No crash caught"; exit 0; }
+          sed -E 's/^((Caused by: |Suppressed: )?[A-Za-z0-9_.$]+(Exception|Error))(:.*)?$/\1/' /tmp/crash.txt | grep -E '^THREAD|^(Caused by: |\s*Suppressed: )?[A-Za-z0-9_.$]+(Exception|Error)$|^\s+at ' | head -60
