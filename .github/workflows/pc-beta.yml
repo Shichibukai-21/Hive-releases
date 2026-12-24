@@ -1,0 +1,163 @@
+# Hive Beta for PC, and Hive's own twin from the same commit, built on GitHub's Windows machines (free here: this repo is
+# public). The same idea as beta.yml for the phone:
+#   tests → Hive Beta (own name, own icon, own sign-in) installed and started once on this machine → published as the
+#   pre-release beta-vX.Y.Z.N on Hive-desktop-releases → the beta's update feed (release "beta-feed") points at it →
+#   Hive X.Y.Z itself kept there as a DRAFT. Only Omar's "Release to everyone" (Settings > Developer, Worker action
+#   pcrelease) publishes that draft, through pc-publish.yml, exactly as it was built.
+# Runs when requests/pc-beta changes. First line: the Hive branch or commit. Words after it, on any line:
+#   dry    build, install and start both, publish nothing
+#   quick  only Hive Beta, without Hive's twin (nothing can be released from it)
+# Secrets as pc-release.yml. Logs here are public: outputs go to files, and only names of what failed are printed.
+name: PC beta
+
+on:
+  push:
+    branches: ['**']
+    paths: ['requests/pc-beta']
+  workflow_dispatch:
+    inputs:
+      ref: { description: Hive branch or commit, required: true }
+      words: { description: 'dry, quick', default: '' }
+
+permissions:
+  contents: read
+
+concurrency: pc-release
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      REL: Shichibukai-21/Hive-desktop-releases
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+    steps:
+      - name: What was asked for
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HT: ${{ secrets.HIVE_TOKEN }}
+          IN_REF: ${{ inputs.ref }}
+          IN_WORDS: ${{ inputs.words }}
+        run: |
+          REQ="$IN_REF $IN_WORDS"
+          [ -n "$IN_REF" ] || REQ=$(gh api "repos/$GITHUB_REPOSITORY/contents/requests/pc-beta?ref=$GITHUB_SHA" --jq .content | base64 -d | grep -v '^#')
+          REF=$(printf '%s\n' "$REQ" | head -1 | awk '{print $1}')
+          SHA=$(GH_TOKEN="$HT" gh api "repos/Shichibukai-21/Hive/commits/$REF" --jq .sha)
+          DRY=false; QUICK=false
+          printf '%s' "$REQ" | grep -qw dry && DRY=true
+          printf '%s' "$REQ" | grep -qw quick && QUICK=true
+          { echo "SHA=$SHA"; echo "DRY=$DRY"; echo "QUICK=$QUICK"; } >> "$GITHUB_ENV"
+          echo "Hive ${SHA:0:7}, dry: $DRY, quick: $QUICK"
+      - uses: actions/checkout@v4
+        with: { repository: Shichibukai-21/Hive, ref: '${{ env.SHA }}', token: '${{ secrets.HIVE_TOKEN }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: desktop/package-lock.json }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: desktop/src-tauri, shared-key: pc }
+
+      - name: Secret files
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          ID: ${{ secrets.PC_DRIVE_CLIENT_ID }}
+          SECRET: ${{ secrets.PC_DRIVE_CLIENT_SECRET }}
+          GS: ${{ secrets.HIVE_GOOGLE_SERVICES }}
+        run: |
+          for v in TAURI_SIGNING_PRIVATE_KEY ID SECRET GS; do [ -n "${!v}" ] || { echo "::error::secret for $v is missing"; exit 1; }; done
+          node -e 'require("fs").writeFileSync("drive-client.json", JSON.stringify({installed: {client_id: process.env.ID.trim(), client_secret: process.env.SECRET.trim()}}))'
+          printf '%s' "$GS" | tr -d ' \r\n' | base64 -d > app/google-services.json
+
+      - name: Version and beta number
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::RELEASES_TOKEN secret is missing"; exit 1; }
+          V=$(node -p 'require("./desktop/src-tauri/tauri.conf.json").version')
+          N=$(gh api "repos/$REL/releases?per_page=100" --jq "[.[].tag_name | select(startswith(\"beta-v$V.\")) | ltrimstr(\"beta-v$V.\") | tonumber] | max // 0")
+          OUT=$(gh api "repos/$REL/releases?per_page=100" --jq "[.[] | select(.tag_name == \"v$V\" and (.draft | not))] | length")
+          [ "$OUT" = 0 ] || { echo "::error::v$V is already out for everyone; raise the version"; exit 1; }
+          { echo "V=$V"; echo "N=$((N + 1))"; } >> "$GITHUB_ENV"
+          echo "Hive $V, beta $((N + 1))"
+
+      - name: Tests (types, page, Rust)
+        working-directory: desktop
+        run: |
+          npm ci --no-audit --no-fund > "$RUNNER_TEMP/ci.log" 2>&1 || { echo "::error::npm ci failed"; exit 1; }
+          npx tsc --noEmit -p . > "$RUNNER_TEMP/tsc.log" 2>&1 || { echo "::error::types"; sed -E 's/: error.*//' "$RUNNER_TEMP/tsc.log" | head -20; exit 1; }
+          npx vitest run > "$RUNNER_TEMP/vitest.log" 2>&1 || { echo "::error::page tests"; grep -E ' FAIL |Tests ' "$RUNNER_TEMP/vitest.log" | head -20; exit 1; }
+          grep -E ' Tests ' "$RUNNER_TEMP/vitest.log" || true
+          cd src-tauri
+          cargo test --lib > "$RUNNER_TEMP/cargo.log" 2>&1 || { echo "::error::Rust tests"; grep -E '^test .*FAILED|^error(\[|:)|^ +--> ' "$RUNNER_TEMP/cargo.log" | head -20; exit 1; }
+          grep -E '^test result' "$RUNNER_TEMP/cargo.log"
+
+      - name: Build Hive Beta
+        working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          npx tauri build --config src-tauri/tauri.beta.conf.json --config "{\"version\":\"$V-beta.$N\"}" > "$RUNNER_TEMP/beta.log" 2>&1 \
+            || { echo "::error::Hive Beta didn't build"; grep -E '^ *(error|Error|failed)|^ +--> ' "$RUNNER_TEMP/beta.log" | cut -c1-200 | tail -20; exit 1; }
+          mkdir -p ../out/beta
+          S=$(ls src-tauri/target/release/bundle/nsis/*"$V-beta.$N"*-setup.exe | head -1)
+          [ -f "$S" ] && [ -f "$S.sig" ] || { echo "::error::no signed Hive Beta setup"; exit 1; }
+          cp "$S" ../out/beta/Hive-Beta-Setup.exe; cp "$S.sig" ../out/beta.sig
+
+      # Installed and started as a person would, on real Windows. The page is read through WebView2's own debugging port.
+      - name: Install Hive Beta and start it
+        working-directory: desktop
+        run: node scripts/pc-smoke.mjs ../out/beta/Hive-Beta-Setup.exe "Hive Beta" hive-beta.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: pc-smoke, path: desktop/smoke/, if-no-files-found: ignore, retention-days: 7 }
+
+      - name: Build Hive itself, from the same code
+        if: env.QUICK != 'true'
+        working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          npx tauri build > "$RUNNER_TEMP/main.log" 2>&1 \
+            || { echo "::error::Hive didn't build"; grep -E '^ *(error|Error|failed)|^ +--> ' "$RUNNER_TEMP/main.log" | cut -c1-200 | tail -20; exit 1; }
+          mkdir -p ../out/main
+          S=$(ls src-tauri/target/release/bundle/nsis/Hive_"$V"_*-setup.exe | head -1)
+          [ -f "$S" ] && [ -f "$S.sig" ] || { echo "::error::no signed Hive setup"; exit 1; }
+          cp "$S" ../out/main/Hive-Setup.exe; cp "$S.sig" ../out/main.sig
+
+      - name: What the updaters read
+        run: |
+          # Without a byte-order mark and with plain strings: the updater can't read anything else (see PC 2.0.2).
+          make() { node -e '
+            const fs = require("fs"), [out, version, notes, sig, url] = process.argv.slice(1);
+            fs.writeFileSync(out, JSON.stringify({ version, notes: fs.readFileSync(notes, "utf8"), pub_date: new Date().toISOString(),
+              platforms: { "windows-x86_64": { signature: fs.readFileSync(sig, "utf8").trim(), url } } }, null, 2));' "$@"; }
+          NB=desktop/whatsnew.md; [ -s desktop/whatsnew-beta.md ] && NB=desktop/whatsnew-beta.md
+          echo "NB=$NB" >> "$GITHUB_ENV"
+          D="https://github.com/$REL/releases/download"
+          make out/beta/latest.json "$V-beta.$N" "$NB" out/beta.sig "$D/beta-v$V.$N/Hive-Beta-Setup.exe"
+          [ ! -f out/main.sig ] || make out/main/latest.json "$V" desktop/whatsnew.md out/main.sig "$D/v$V/Hive-Setup.exe"
+
+      - name: Publish Hive Beta
+        if: env.DRY != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          { cat "$NB"; echo; echo "<!-- hive: pc=$V beta=$N commit=$SHA -->"; } > notes.md
+          gh release create "beta-v$V.$N" out/beta/Hive-Beta-Setup.exe out/beta/latest.json -R "$REL" --prerelease --latest=false \
+            --target main --title "Hive Beta for Windows $V beta $N" --notes-file notes.md
+          # The address every Hive Beta asks. Moved last, so it never names a setup that isn't there yet.
+          gh release view beta-feed -R "$REL" > /dev/null 2>&1 || gh release create beta-feed -R "$REL" --prerelease --latest=false \
+            --target main --title "Hive Beta update feed" --notes "Hive Beta for Windows looks here for updates. Not for downloading."
+          gh release upload beta-feed out/beta/latest.json -R "$REL" --clobber
+
+      - name: Keep Hive waiting for Omar's release
+        if: env.DRY != 'true' && env.QUICK != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          for id in $(gh api "repos/$REL/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"v$V\") | .id"); do gh api -X DELETE "repos/$REL/releases/$id"; done
+          { cat desktop/whatsnew.md; echo; echo "<!-- hive: pc=$V beta=$N commit=$SHA -->"; } > notes.md
+          gh release create "v$V" out/main/Hive-Setup.exe out/main/latest.json -R "$REL" --draft --target main \
+            --title "Hive for Windows $V" --notes-file notes.md

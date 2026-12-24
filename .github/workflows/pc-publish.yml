@@ -1,0 +1,33 @@
+# Omar's "Release to everyone" for the PC (Settings > Developer > Worker action pcrelease): publishes the draft that
+# pc-beta.yml kept beside the newest beta, exactly as it was built. Nobody else starts this.
+name: PC release to everyone
+
+on:
+  workflow_dispatch:
+    inputs:
+      version: { description: 'The version, like 4.5.0', required: true }
+      beta: { description: 'The beta it is the twin of, like 3', required: true }
+
+permissions:
+  contents: read
+
+concurrency: pc-publish
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          REL: Shichibukai-21/Hive-desktop-releases
+          V: ${{ inputs.version }}
+          B: ${{ inputs.beta }}
+        run: |
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$B" =~ ^[0-9]+$ ]] || { echo "::error::not a version"; exit 1; }
+          got=$(gh api "repos/$REL/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"v$V\") | \"\(.id) \(.body | capture(\"beta=(?<b>[0-9]+)\").b) \(.assets | length)\"" | head -1)
+          read -r id beta assets <<< "$got"
+          [ -n "$id" ] || { echo "::error::nothing is waiting for $V"; exit 1; }
+          # The one he tried, not one built since.
+          [ "$beta" = "$B" ] || { echo "::error::the waiting build is beta $beta's, not beta $B's"; exit 1; }
+          [ "$assets" = 2 ] || { echo "::error::the draft is missing a file"; exit 1; }
+          gh api -X PATCH "repos/$REL/releases/$id" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
