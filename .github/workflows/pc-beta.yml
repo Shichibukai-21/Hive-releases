@@ -139,19 +139,7 @@ jobs:
           make out/beta/latest.json "$V-beta.$N" "$NB" out/beta.sig "$D/beta-v$V.$N/Hive-Beta-Setup.exe"
           [ ! -f out/main.sig ] || make out/main/latest.json "$V" desktop/whatsnew.md out/main.sig "$D/v$V/Hive-Setup.exe"
 
-      - name: Publish Hive Beta
-        if: env.DRY != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-        run: |
-          { cat "$NB"; echo; echo "<!-- hive: pc=$V beta=$N commit=$SHA -->"; } > notes.md
-          gh release create "beta-v$V.$N" out/beta/Hive-Beta-Setup.exe out/beta/latest.json -R "$REL" --prerelease --latest=false \
-            --target main --title "Hive Beta for Windows $V beta $N" --notes-file notes.md
-          # The address every Hive Beta asks. Moved last, so it never names a setup that isn't there yet.
-          gh release view beta-feed -R "$REL" > /dev/null 2>&1 || gh release create beta-feed -R "$REL" --prerelease --latest=false \
-            --target main --title "Hive Beta update feed" --notes "Hive Beta for Windows looks here for updates. Not for downloading."
-          gh release upload beta-feed out/beta/latest.json -R "$REL" --clobber
-
+      # Before the beta, whose notes say this is there (`twin`): the Worker can't see a draft.
       - name: Keep Hive waiting for Omar's release
         if: env.DRY != 'true' && env.QUICK != 'true'
         env:
@@ -161,3 +149,17 @@ jobs:
           { cat desktop/whatsnew.md; echo; echo "<!-- hive: pc=$V beta=$N commit=$SHA -->"; } > notes.md
           gh release create "v$V" out/main/Hive-Setup.exe out/main/latest.json -R "$REL" --draft --target main \
             --title "Hive for Windows $V" --notes-file notes.md
+
+      - name: Publish Hive Beta
+        if: env.DRY != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          TWIN=yes; [ "$QUICK" != true ] || TWIN=no
+          { cat "$NB"; echo; echo "<!-- hive: pc=$V beta=$N commit=$SHA twin=$TWIN -->"; } > notes.md
+          gh release create "beta-v$V.$N" out/beta/Hive-Beta-Setup.exe out/beta/latest.json -R "$REL" --prerelease --latest=false \
+            --target main --title "Hive Beta for Windows $V beta $N" --notes-file notes.md
+          # The address every Hive Beta asks. Moved last, so it never names a setup that isn't there yet.
+          gh release view beta-feed -R "$REL" > /dev/null 2>&1 || gh release create beta-feed -R "$REL" --prerelease --latest=false \
+            --target main --title "Hive Beta update feed" --notes "Hive Beta for Windows looks here for updates. Not for downloading."
+          gh release upload beta-feed out/beta/latest.json -R "$REL" --clobber
