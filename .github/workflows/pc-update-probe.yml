@@ -1,0 +1,30 @@
+# Tries a published Hive Beta's own updater on Windows, on a good line and on lines where Windows can't look up whether a
+# certificate was revoked. Uses only what is public. Runs when tools/pc-update-probe.mjs or this file changes on a work branch.
+name: PC update probe
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['tools/pc-update-probe.mjs', '.github/workflows/pc-update-probe.yml']
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix: { line: [good, refused, silent] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -sSL -o setup.exe https://github.com/Shichibukai-21/Hive-desktop-releases/releases/download/beta-v4.5.0.5/Hive-Beta-Setup.exe
+      - name: The line
+        run: |
+          HOSTS=$(for h in github.com release-assets.githubusercontent.com; do echo | openssl s_client -connect $h:443 -servername $h 2>/dev/null | openssl x509 -noout -text; done | grep -o 'URI:http://[^/]*' | sed 's#URI:http://##' | sort -u)
+          echo "lookups go to:" $HOSTS
+          certutil -urlcache '*' delete > /dev/null 2>&1 || true
+          certutil -setreg chain\\ChainCacheResyncFiletime @now > /dev/null 2>&1 || true
+          case "${{ matrix.line }}" in
+            refused) powershell -Command "New-NetFirewallRule -DisplayName probe -Direction Outbound -Protocol TCP -RemotePort 80 -Action Block | Out-Null";;
+            silent) for h in $HOSTS ctldl.windowsupdate.com; do echo "10.255.255.1 $h" >> /c/Windows/System32/drivers/etc/hosts; done; ipconfig //flushdns > /dev/null;;
+          esac
+      - run: node tools/pc-update-probe.mjs setup.exe
