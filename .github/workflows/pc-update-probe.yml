@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 12
     strategy:
       fail-fast: false
-      matrix: { line: [good, refused, silent] }
+      matrix: { line: [silent, silent-dns] }
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +24,7 @@ jobs:
           certutil -urlcache '*' delete > /dev/null 2>&1 || true
           certutil -setreg chain\\ChainCacheResyncFiletime @now > /dev/null 2>&1 || true
           case "${{ matrix.line }}" in
+            silent-dns) powershell -Command "New-NetFirewallRule -DisplayName probe2 -Direction Outbound -Protocol UDP -RemotePort 9 -Action Block | Out-Null"; for h in $HOSTS ctldl.windowsupdate.com; do echo "192.0.2.1 $h" >> /c/Windows/System32/drivers/etc/hosts; done; ipconfig //flushdns > /dev/null;;
             refused) powershell -Command "New-NetFirewallRule -DisplayName probe -Direction Outbound -Protocol TCP -RemotePort 80 -Action Block | Out-Null";;
             silent) for h in $HOSTS ctldl.windowsupdate.com; do echo "10.255.255.1 $h" >> /c/Windows/System32/drivers/etc/hosts; done; ipconfig //flushdns > /dev/null;;
           esac

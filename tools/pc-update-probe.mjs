@@ -14,6 +14,7 @@ await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
 let n = 0; const waiting = new Map();
 ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) waiting.get(m.id)?.(m.result); };
 const ask = (expression) => new Promise((r) => { waiting.set(++n, r); ws.send(JSON.stringify({ id: n, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } })); }).then((x) => x?.result?.value);
+for (let i = 0; i < 40 && !(await ask("!!window.__TAURI_INTERNALS__?.invoke")); i++) await wait(500);
 console.log("running", await ask("window.__TAURI_INTERNALS__.invoke('plugin:app|version')"));
 for (let i = 1; i <= 3; i++) {
   console.log(`try ${i}:`, await ask(`(async () => {
